@@ -1,23 +1,23 @@
-[   103s]   20 boxes done, 5527 items, 269 to go
-[   133s]   40 boxes done, 12709 items, 249 to go
-[   167s]   60 boxes done, 19840 items, 229 to go
-[   197s]   80 boxes done, 24287 items, 209 to go
-[   231s]   100 boxes done, 30351 items, 189 to go
-[   304s]   120 boxes done, 36877 items, 169 to go
-[   395s]   140 boxes done, 42207 items, 149 to go
-[   507s]   160 boxes done, 53149 items, 129 to go
-[   616s]   180 boxes done, 68696 items, 109 to go
-[   716s]   box 76.0,27.0 size 2.0: JSONDecodeError, splitting
-[   736s]   200 boxes done, 81451 items, 92 to go
-[   773s]   220 boxes done, 88684 items, 72 to go
-[   806s]   240 boxes done, 94177 items, 52 to go
-[   839s]   260 boxes done, 98327 items, 32 to go
-[   868s]   280 boxes done, 100211 items, 12 to go
-[   883s] extract: 100391 items from 292 boxes (1 splits, 0 failed)
-[  1082s] classify: 2346 distinct types, 454 map to a category
-[  1082s] filter: 12660 candidates of 100391
-[  1147s] real_links: counted for 12660 places
-[  1255s] facts: 12660 places got quick facts
-[  1909s] wiki_summaries: 12600 articles
-[  2396s] image_credits: 9814 places have a usable photo (0 odd records skipped)
-[  2397s] load: 12634 places in 146 tiles, 12.6 MB
+[   150s]   20 boxes done, 5530 items, 269 to go
+[   236s]   40 boxes done, 12721 items, 249 to go
+[   360s]   60 boxes done, 19860 items, 229 to go
+[   544s]   80 boxes done, 24310 items, 209 to go
+[   669s]   100 boxes done, 30381 items, 189 to go
+[   733s]   120 boxes done, 36915 items, 169 to go
+[   904s]   140 boxes done, 42247 items, 149 to go
+[  1011s]   160 boxes done, 53212 items, 129 to go
+[  1132s]   180 boxes done, 68773 items, 109 to go
+[  1450s]   200 boxes done, 83524 items, 89 to go
+[  1769s]   220 boxes done, 89173 items, 69 to go
+[  1916s]   240 boxes done, 95138 items, 49 to go
+[  1979s]   260 boxes done, 99267 items, 29 to go
+[  2105s]   280 boxes done, 100582 items, 9 to go
+[  2195s] extract: 100649 items from 289 boxes (0 splits, 0 failed)
+[  2405s]   class batch failed (Response ended prematurely); retrying in halves
+[  2777s] classify: 2357 distinct types, 454 map to a category
+[  2777s] filter: 12677 candidates of 100649
+[  3073s] real_links: counted for 12677 places
+[  3478s] facts: 12677 places got quick facts
+[  4019s] wiki_summaries: 12617 articles
+[  4450s] image_credits: 9823 places have a usable photo (0 odd records skipped)
+[  4450s] load: 12651 places in 146 tiles, 12.6 MB
