@@ -31,7 +31,7 @@ Save your flight before you board (e.g. BLR → DEL). The app downloads the map 
 
 - Matching rules live in `src/rides/match.js` (same direction from the airport, at most ~18 extra minutes for anyone, timing that respects checked bags, seat rows and how long each person will wait) and are mirrored in Postgres in `supabase/migrations/`.
 - No accounts: each phone has a random secret token and the server stores only its SHA-256. Tables are closed to the public API key; the app can only call the `ride_*` functions, which return names and areas only after both people accept. PNRs never leave the phone (a salted hash stops one boarding pass being used twice).
-- To switch it on: create a Supabase project, run the files in `supabase/migrations/` in order, then set `VITE_RIDE_API_URL` and `VITE_RIDE_API_KEY` (the publishable key) in Vercel, or in `src/rides/config.js`.
+- Server: Supabase project `flight-companion` (Mumbai), set in `src/rides/config.js`. For a new server, run the files in `supabase/migrations/` in order and change the URL and publishable key there (or set `VITE_RIDE_API_URL` / `VITE_RIDE_API_KEY`).
 - Tests: `npm test` (matching rules). `tests/rides_db.py` runs the database functions against a local Postgres.
 
 ## Run locally
