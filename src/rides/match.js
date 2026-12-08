@@ -148,3 +148,32 @@ export function upiLink({ vpa, name, amount, note }) {
 }
 
 export const validVPA = (v) => /^[a-z0-9._-]{2,64}@[a-z][a-z0-9.-]{1,64}$/i.test(String(v || '').trim());
+
+// ---------- prices that change with time and demand ----------
+// Same bands as ride_band() in the database (India time): weekday 8–11 and 17–21, weekend 18–22 = peak; 23–5 = night.
+export function demandBand(date) {
+  const d = new Date(date);
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: 'numeric', hourCycle: 'h23', weekday: 'short' })
+    .formatToParts(d).map((p) => [p.type, p.value]));
+  const h = +parts.hour, weekend = parts.weekday === 'Sat' || parts.weekday === 'Sun';
+  if (h >= 23 || h < 5) return 'night';
+  if ((!weekend && ((h >= 8 && h < 11) || (h >= 17 && h < 21))) || (weekend && h >= 18 && h < 22)) return 'peak';
+  return 'normal';
+}
+
+// Starting guesses for how real app fares compare with the city formula, until real fares come in.
+export const BAND_GUESS = { peak: [1.1, 1.6], night: [1.05, 1.35], normal: [0.9, 1.15] };
+export const BAND_WORD = { peak: 'a busy time', night: 'late night', normal: 'a usual time' };
+
+// → [low, high] in ₹ for a formula fare. stats: ride_fare_stats() for the city; rain: boolean.
+export function fareRange(base, band, stats, rain) {
+  const s = stats?.[band];
+  let [lo, hi] = s && s.n >= 5 ? [s.lo * 0.95, s.hi * 1.05] : BAND_GUESS[band] || BAND_GUESS.normal;
+  if (hi - lo < 0.15) { const mid = (lo + hi) / 2; lo = mid - 0.075; hi = mid + 0.075; }
+  if (rain) { lo *= 1.05; hi *= 1.25; }
+  const r10 = (x) => Math.max(10, Math.round(x / 10) * 10);
+  return [r10(base * lo), r10(base * hi)];
+}
+
+// Surge raises the solo and the shared fare alike, so the % saved holds even when prices jump.
+export const savePct = (share, solo) => Math.max(0, Math.round((1 - share / solo) * 100));

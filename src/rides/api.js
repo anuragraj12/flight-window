@@ -23,11 +23,11 @@ export async function sha256hex(s) {
   return [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
-async function rpc(fn, args) {
+async function rpc(fn, args, { withToken = true } = {}) {
   if (!navigator.onLine) throw new Error('You are offline. Ride share needs internet.');
   const headers = { apikey: RIDE_API_KEY, 'Content-Type': 'application/json' };
   if (!RIDE_API_KEY.startsWith('sb_')) headers.Authorization = `Bearer ${RIDE_API_KEY}`;
-  const res = await fetch(`${RIDE_API_URL}/rest/v1/rpc/${fn}`, { method: 'POST', headers, body: JSON.stringify({ p_token: token(), ...args }) });
+  const res = await fetch(`${RIDE_API_URL}/rest/v1/rpc/${fn}`, { method: 'POST', headers, body: JSON.stringify(withToken ? { p_token: token(), ...args } : args) });
   const text = await res.text();
   const body = text ? JSON.parse(text) : null;
   if (!res.ok) throw new Error(body?.message || `Ride share server error (${res.status})`);
@@ -47,6 +47,7 @@ export const live = {
   leave: (group) => rpc('ride_leave', { p_group: group }),
   block: (req, target, reason, details) => rpc('ride_block', { p_req: req, p_target: target, p_reason: reason || null, p_details: details || null }),
   forgetMe: () => rpc('ride_forget_me', {}),
+  fareStats: (airport) => rpc('ride_fare_stats', { p_airport: airport }, { withToken: false }),
 };
 
 // ---------------- demo ----------------
@@ -200,6 +201,7 @@ export const demo = {
   async leave() { D.group = null; D.fare = null; D.messages = []; },
   async block(_req, target) { D.declined.add(target); if (D.group?.includes(target)) { D.group = D.group.filter((x) => x !== target); if (D.group.length < 2) D.group = null; } },
   async forgetMe() { D = null; },
+  async fareStats() { return {}; },
   // lets the demo pretend the other person booked, so the "Pay with UPI" step can be seen
   async otherBooked() {
     if (!D?.group) return;

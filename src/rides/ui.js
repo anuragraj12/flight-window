@@ -2,7 +2,8 @@
 // (meeting point, drop order, fare split, chat, UPI, safety). Works live (Supabase) or as a demo.
 import { CITIES, searchAreas, searchOSM, coarse } from './cities.js';
 import { live, demo, liveAvailable, sha256hex } from './api.js';
-import { upiLink, validVPA, RULES, AGE_BANDS } from './match.js';
+import { upiLink, validVPA, RULES, AGE_BANDS, demandBand, fareRange, savePct, BAND_WORD } from './match.js';
+import { rainAround } from './weather.js';
 import { maskText } from './moderation.js';
 import { icon } from '../icons.js';
 
@@ -240,6 +241,7 @@ async function submitSetup() {
   };
   try {
     const res = await R.api.create(p);
+    R.prices = null;
     R.rec = { req: res.id, demo: R.api.demo, form: { ...f, p: R.place }, expires: res.expires_at || new Date(at.getTime() + 24 * 3600e3).toISOString(), seen: {} };
     saveRide(t.id, R.rec);
     if (!R.api.demo && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
@@ -250,6 +252,42 @@ async function submitSetup() {
     btn.disabled = false; btn.querySelector('span').textContent = 'Find people to share with';
     box.innerHTML = err(e);
   }
+}
+
+// ---------- prices for the time you land ----------
+const statsCache = {};
+async function loadPrices() {
+  const f = R.rec.form;
+  const when = new Date(`${f.date}T${f.time}`);
+  const c = CITIES[f.airport];
+  const band = demandBand(when);
+  if (!R.prices || R.prices.key !== `${f.airport}|${when.getTime()}`) R.prices = { key: `${f.airport}|${when.getTime()}`, band, stats: null, rain: false, when };
+  const P = R.prices;
+  if (P.loaded) return P;
+  P.loaded = true;
+  const statsP = (async () => {
+    const hit = statsCache[f.airport];
+    if (hit && Date.now() - hit.at < 6 * 3600e3) return hit.stats;
+    const stats = liveAvailable() ? await live.fareStats(f.airport).catch(() => ({})) : {};
+    statsCache[f.airport] = { at: Date.now(), stats };
+    return stats;
+  })();
+  const timeout = (ms) => new Promise((r) => setTimeout(() => r(undefined), ms));
+  const [stats, rain] = await Promise.all([Promise.race([statsP, timeout(2500)]), Promise.race([rainAround(c.ap, when), timeout(2500)])]);
+  P.stats = stats || {}; P.rain = !!rain;
+  return P;
+}
+const rng = (base) => { const P = R.prices || {}; const [lo, hi] = fareRange(base, P.band || 'normal', P.stats, P.rain); return lo === hi ? rupees(lo) : `${rupees(lo)}–${rupees(hi).slice(1)}`; };
+const midFare = (base) => { const P = R.prices || {}; const [lo, hi] = fareRange(base, P.band || 'normal', P.stats, P.rain); return Math.round((lo + hi) / 20) * 10; };
+function priceNote() {
+  const P = R.prices; if (!P) return '';
+  const s = P.stats?.[P.band];
+  const time = R.rec.form.time;
+  const parts = [s && s.n >= 5
+    ? `Based on ${s.n} real fares people paid from ${R.rec.form.airport} at this time of day.`
+    : `${R.rec.form.direction === 'from' ? 'Landing' : 'Leaving'} at ${time} is ${BAND_WORD[P.band]}, so this is a range. Real app prices change with demand.`];
+  if (P.rain) parts.push('Rain is forecast around then, so prices may be higher than usual.');
+  return `<div class="rd-price-note ${P.rain ? 'rain' : ''}">${icon(P.rain ? 'cloud' : 'clock', 14)} <span>${parts.join(' ')} The % you save stays about the same either way.</span></div>`;
 }
 
 // ---------- 2 & 3: people to share with / the shared cab ----------
@@ -267,8 +305,10 @@ async function refresh(quiet) {
       cands = await R.api.candidates(R.rec.req);
       if (!R) return;
     }
+    await loadPrices();
+    if (!R) return;
     // re-draw only when something changed, so scrolling and typing aren't interrupted
-    const sig = JSON.stringify([inbox.incoming, inbox.outgoing, inbox.group, cands, R.messages.length]);
+    const sig = JSON.stringify([inbox.incoming, inbox.outgoing, inbox.group, cands, R.messages.length, R.prices?.rain, R.prices?.stats]);
     const same = quiet && sig === R.sig && $('#ride.show');
     R.sig = sig; R.inbox = inbox; R.cands = cands;
     if (!same) { if (inbox.group) renderGroup(inbox); else renderList(inbox, cands); }
@@ -306,7 +346,7 @@ function personCard(x, mode) {
   const wait = x.wait_min >= 5 ? ` · about ${x.wait_min} min apart at the exit` : '';
   return `<div class="rd-card ${mode === 'incoming' ? 'hot' : ''}">
     <div class="rd-card-top"><span class="rd-avatar">${icon('car', 18)}</span><div><b>Heading ${esc(x.direction_word)}, ${esc(x.heading)}</b><small>${x.my_extra_min > 1 ? `+${x.my_extra_min} min for you` : 'No detour for you'}${wait}</small></div></div>
-    <div class="rd-save"><b>${rupees(x.my_share)}</b> instead of ${rupees(x.my_solo)} <em>save ${rupees(x.my_solo - x.my_share)}</em></div>
+    <div class="rd-save"><b>Save ~${savePct(x.my_share, x.my_solo)}%</b><span>about ${rng(x.my_share)} instead of ${rng(x.my_solo)}</span></div>
     <div class="rd-chips">${chips}</div>
     ${act}
     <button class="rd-flag" data-ride="block" data-r="${esc(x.req)}" aria-label="Hide or report">${icon('close', 14)} Hide</button>
@@ -324,6 +364,7 @@ function renderList(inbox, cands) {
     ${demoNote()}
     <div class="rd-list">
       ${inbox.incoming.length ? `<h4>${icon('car', 15)} Asked to share with you</h4>${inbox.incoming.map((x) => personCard(x, 'incoming')).join('')}` : ''}
+      ${rest.length || inbox.incoming.length ? priceNote() : ''}
       ${rest.length ? `<h4>People you could share with</h4>${rest.map((x) => personCard(x)).join('')}`
         : !inbox.incoming.length ? `<div class="rd-empty">${icon('car', 28)}<b>No one yet</b>
           <p>${f.direction === 'from' ? `We look at people on ${esc(t.carrier && t.flight ? `${t.carrier} ${t.flight}` : 'your flight')} and flights landing within 40 minutes.` : 'We look at flights leaving within 45 minutes of yours.'}
@@ -350,8 +391,9 @@ function renderGroup(inbox) {
   const uber = firstStop ? `https://m.uber.com/ul/?action=setPickup&pickup=my_location&dropoff[latitude]=${firstStop.lat}&dropoff[longitude]=${firstStop.lon}&dropoff[nickname]=${encodeURIComponent(firstStop.area)}` : '';
   let fare;
   if (!booker) {
-    fare = `<div class="rd-fare"><div><span>Estimated total</span><b>${rupees(g.shared_fare)}</b></div><div><span>Your share</span><b class="acc">${rupees(me.share)}</b></div><div><span>Alone</span><b>${rupees(me.solo_fare)}</b></div></div>
-      <div class="note tiny">Shares follow what each of you would pay alone, so everyone saves. Final fare is whatever the cab charges.</div>
+    fare = `<div class="rd-fare"><div><span>You save</span><b class="ok">~${savePct(me.share, me.solo_fare)}%</b></div><div><span>Your share</span><b class="acc">${rng(me.share)}</b></div><div><span>Alone</span><b>${rng(me.solo_fare)}</b></div></div>
+      ${priceNote()}
+      <div class="note tiny">Estimated total ${rng(g.shared_fare)}. Shares follow what each of you would pay alone, so everyone saves. Once someone books, the split uses the real fare.</div>
       ${R.booking ? bookForm() : `<div class="rd-acts">
         <button class="btn-primary" data-ride="book">${icon('check', 16)} I booked the cab</button>
         ${uber && dir === 'from' ? `<a class="btn-secondary" href="${uber}" target="_blank" rel="noopener">Open Uber</a>` : ''}
@@ -412,8 +454,9 @@ function renderGroup(inbox) {
 
 function bookForm() {
   return `<form id="rd-book" class="rd-bookf">
-    <div class="rd-row"><div><label class="rd-l" for="rd-total">Total fare (₹)</label><input id="rd-total" type="number" inputmode="numeric" min="50" max="20000" value="${R.inbox?.group?.shared_fare || ''}"></div>
+    <div class="rd-row"><div><label class="rd-l" for="rd-total">Total fare (₹)</label><input id="rd-total" type="number" inputmode="numeric" min="50" max="20000" value="${R.inbox?.group?.shared_fare ? midFare(R.inbox.group.shared_fare) : ''}"></div>
     <div><label class="rd-l" for="rd-vpa">Your UPI ID</label><input id="rd-vpa" placeholder="name@bank" value="${esc(prefs().vpa || '')}" autocapitalize="none"></div></div>
+    <div class="note tiny">Enter what the app actually charged. It also helps everyone's estimates get more accurate (saved without names).</div>
     <div class="rd-acts"><button class="btn-primary" type="submit">Share the split</button><button type="button" class="btn-secondary" data-ride="book-cancel">Cancel</button></div>
     <div id="rd-err"></div></form>`;
 }
@@ -527,10 +570,10 @@ export async function checkRideNudges() {
       const s = rec.seen || {};
       let msg = null;
       if (inbox.group && (!s.group || inbox.group.members.length > (s.n || 0))) msg = ['Cab share confirmed', `${inbox.group.members.filter((m) => !m.me).map((m) => m.first_name).join(' and ')} will share your cab. Tap to chat and meet.`];
-      else if (inbox.incoming.length > (s.inc || 0)) msg = ['Someone wants to share your cab', `${inbox.incoming[0].same_flight ? 'From your flight, h' : 'H'}eading ${inbox.incoming[0].direction_word}. You'd pay about ${rupees(inbox.incoming[0].my_share)}.`];
+      else if (inbox.incoming.length > (s.inc || 0)) msg = ['Someone wants to share your cab', `${inbox.incoming[0].same_flight ? 'From your flight, h' : 'H'}eading ${inbox.incoming[0].direction_word}. You'd save about ${savePct(inbox.incoming[0].my_share, inbox.incoming[0].my_solo)}%.`];
       else if (cands.length > (s.cands || 0)) {
         const same = cands.filter((x) => x.same_flight).length;
-        msg = [`${cands.length} ${cands.length === 1 ? 'person is' : 'people are'} heading your way`, `${same ? `${same} from your flight. ` : ''}Share a cab towards ${rec.form.area} and save about ${rupees(cands[0].my_solo - cands[0].my_share)}.`];
+        msg = [`${cands.length} ${cands.length === 1 ? 'person is' : 'people are'} heading your way`, `${same ? `${same} from your flight. ` : ''}Share a cab towards ${rec.form.area} and save about ${savePct(cands[0].my_share, cands[0].my_solo)}%.`];
       } else if (inbox.group && inbox.messages?.some((m) => !m.mine && m.from)) msg = ['New message about your cab', inbox.messages.filter((m) => !m.mine && m.from).pop().body];
       rec.seen = { cands: cands.length, inc: inbox.incoming.length, group: inbox.group?.id || null, n: inbox.group?.members.length || 0, msg: inbox.messages?.length ? inbox.messages[inbox.messages.length - 1].id : s.msg };
       saveRide(tripId, rec);

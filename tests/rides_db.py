@@ -39,6 +39,9 @@ inb=j(f"select ride_inbox('{T['danny']}','{d}')"); assert len(inb['group']['memb
 r=sql(f"select ride_booked('{T['bobby']}','{b}',1300,'9876543210')",ok=False); assert 'UPI' in r
 sql(f"select ride_booked('{T['bobby']}','{b}',1300,'bobby@okhdfc')")
 inb=j(f"select ride_inbox('{T['alice']}','{a}')"); shares=[m['share'] for m in inb['group']['members']]; assert abs(sum(shares)-1300)<=2, shares; print('ok: split of 1300', shares, inb['group']['vpa'])
+row=sql("select airport||' '||band||' '||fare||' '||model||' '||km from ride_fares",role='postgres'); assert row.startswith('BLR') and ' 1300 ' in row, row; print('ok: real fare recorded anonymously:', row)
+sql("insert into ride_fares (airport,direction,km,band,fare,model) select 'BLR','from',40,'peak',1300+g*20,1180 from generate_series(1,5) g",role='postgres')
+st=j("select ride_fare_stats('BLR')"); assert st['peak']['n']>=5 and 1.0<st['peak']['factor']<1.3, st; print('ok: fare stats', st)
 # women-only erin can't match men
 e=create('erinn','Brookefield' if False else 'Hoodi',gender='f',women_only=True,flight_key='AI505',at=at)['id']
 ce=j(f"select ride_candidates('{T['erinn']}','{e}')"); assert ce==[], ce; print('ok: women-only hides men/groups')

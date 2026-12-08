@@ -7,7 +7,7 @@
     "prebuild": "node scripts/copy-ocr.mjs",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/rides.test.mjs && node tests/ticket.test.mjs && node tests/moderation.test.mjs"
+    "test": "node tests/rides.test.mjs && node tests/ticket.test.mjs && node tests/moderation.test.mjs && node tests/fares.test.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",
