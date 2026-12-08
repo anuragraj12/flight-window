@@ -18,6 +18,7 @@ import '@fontsource/space-grotesk/latin-500.css';
 import '@fontsource/space-grotesk/latin-600.css';
 import { icon, EV_ICON } from './icons.js';
 import { ecoAt, routeLandscapes, biomeInfo } from './landscapes.js';
+import { initRides, openRide, openRideDemo, rideChipHtml, rideOptions, checkRideNudges, rideTourNudge, pnrHash } from './rides/ui.js';
 import { routePlaces, pickFeatured, sideHighlights, imageUrls, attachPlaces, spotTip, CAT } from './places.js';
 
 maplibregl.setWorkerUrl(workerUrl);
@@ -401,6 +402,7 @@ function updateTour() {
   }
   const range = $('#tour-range'); if (range) range.value = (a / total) * 1000;
   const left = $('#tour-left'); if (left) left.textContent = a >= total - 1 ? 'Landed' : `${fmtDur((total - a) / 820)} to landing`;
+  if (a >= total - 1 && !T.rideNudged) { T.rideNudged = true; setTimeout(() => state.tour && rideTourNudge(state.trip), 1500); }
 }
 
 const units = (t) => String(t).replace(/\bkm2\b/g, 'km²').replace(/\bm2\b/g, 'm²');
@@ -696,6 +698,7 @@ function renderHome() {
         </span>
       </button>
       <div class="tc-foot">${status}<button class="tc-del" data-action="delete" data-id="${esc(t.id)}" aria-label="Delete this flight">${icon('trash', 16)}</button></div>
+      ${online && rideChipHtml(t) ? `<div class="tc-ride">${rideChipHtml(t)}</div>` : ''}
     </div>`;
   }).join('');
   app.innerHTML = `
@@ -705,6 +708,7 @@ function renderHome() {
         ${banner()}
         ${state.installEvt ? `<button class="wide" data-action="install">Install app</button>` : ''}
         ${trips ? `<h2 class="sec">Your flights</h2><div class="tcards">${trips}</div>` : ''}
+        ${online ? `<button class="ride-promo" data-action="ride-demo"><span class="rn-ico">${icon('car', 22)}</span><span><b>New: share a cab from the airport</b><small>Meet people from your flight who are heading your way, and split the fare. See how it works</small></span></button>` : ''}
         ${online ? `<h2 class="sec">Watch a sample flight</h2>
         <div class="samples">${SAMPLES.map(([a, b, note]) => `<button class="sample" data-action="sample" data-r="${a}-${b}"><span class="s-play">${icon('play', 13)}</span><b>${a} → ${b}</b><small>${note}</small></button>`).join('')}</div>` : '<div class="note">You are offline. Saving a new flight needs internet.</div>'}
         <h2 class="sec">Guides</h2>
@@ -926,6 +930,8 @@ async function saveTrip(route, meta, withEarth) {
       files: lists.ess.length, done: 0, sharpFiles: sharp.length, sharpDone: 0, bytes: 0, failed: 0,
       pending: true, sharpPending: sharp.length > 0, earth: !!earthStyle, hi: true, createdAt: Date.now(),
     };
+    // ride share: keep only a salted hash of the PNR, used to stop one boarding pass being used twice
+    if (meta.pnr) { try { trip.pnrHash = await pnrHash(meta.pnr, trip); trip.verified = meta.source === 'barcode'; } catch { /* no crypto */ } }
     await saveStyle(`${id}-urls`, lists);
     state.trips = [trip, ...state.trips.filter((t) => !(t.from.code === trip.from.code && t.to.code === trip.to.code))];
     saveTrips();
@@ -933,6 +939,9 @@ async function saveTrip(route, meta, withEarth) {
     box.innerHTML = `<div class="bar"><div data-dl-bar="${esc(id)}"></div></div><div class="note" data-dl-text="${esc(id)}">Getting your flight ready…</div>
       <div class="note tiny">${'BackgroundFetchManager' in window ? 'You can leave the app: it keeps downloading in the background.' : 'If you leave the app, it carries on from where it stopped when you come back.'}</div>`;
     btn.remove();
+    if (rideOptions(trip).length) {
+      box.insertAdjacentHTML('beforeend', `<button class="ride-promo" data-ride="open" data-id="${esc(id)}"><span class="rn-ico">${icon('car', 22)}</span><span><b>Share a cab ${rideOptions(trip)[0].dir === 'from' ? `after landing in ${esc(trip.to.city)}` : `to ${esc(trip.from.code)} airport`}?</b><small>Find people from your flight heading your way and split the fare</small></span></button>`);
+    }
     await runDownload(trip, lists);
   } catch (e) {
     console.error(e);
@@ -1175,6 +1184,7 @@ function renderFly() {
           <button class="icon ${state.follow ? 'on' : ''}" data-action="follow" id="btn-follow" title="Follow the plane" aria-label="Follow the plane">${icon('gps', 19)}</button>
           <button class="icon" data-action="story" title="Flight story" aria-label="Flight story">${icon('film', 19)}</button>
           <button class="icon" data-action="guides" title="Guides" aria-label="Guides">${icon('book', 19)}</button>
+          ${rideOptions(t).length ? `<button class="icon" data-ride="open" data-id="${esc(t.id)}" title="Share a cab" aria-label="Share a cab">${icon('car', 19)}</button>` : ''}
         </div>
         ${state.trip?.pending ? `<div class="note warn">Maps are still downloading (<span data-dl-text="${esc(state.trip.id)}">${Math.round(((state.trip.done || 0) / (state.trip.files || 1)) * 100)}%</span>). Keep the app open on Wi-Fi before you fly.</div>` : ''}
         <div id="sim-row" class="sim-row hidden">
@@ -1773,10 +1783,10 @@ app.addEventListener('click', async (e) => {
   }
   else if (a === 'new') {
     const t = state.ticket; state.ticket = null;
-    renderPlan(t ? { from: t.from, to: t.to, seat: t.seat, side: ticketSide(), carrier: t.carrier, flight: t.flight, airline: t.airline, date: t.date } : {});
+    renderPlan(t ? { from: t.from, to: t.to, seat: t.seat, side: ticketSide(), carrier: t.carrier, flight: t.flight, airline: t.airline, date: t.date, pnr: t.pnr, source: t.source } : {});
   } else if (a === 'ticket-ok') {
     const t = state.ticket;
-    renderPlan({ from: t.from, to: t.to, seat: t.seat, side: ticketSide(), carrier: t.carrier, flight: t.flight, airline: t.airline, date: t.date });
+    renderPlan({ from: t.from, to: t.to, seat: t.seat, side: ticketSide(), carrier: t.carrier, flight: t.flight, airline: t.airline, date: t.date, pnr: t.pnr, source: t.source });
   } else if (a === 'ticket-side') {
     state.ticket.side = el.dataset.s;
     document.querySelectorAll('[data-action="ticket-side"]').forEach((b) => b.classList.toggle('on', b === el));
@@ -1805,6 +1815,7 @@ app.addEventListener('click', async (e) => {
   } else if (a === 'tour-play') { setTourPlaying(!state.simRunning);
   } else if (a === 'plan-time') {
     if (state.planMeta) { state.planMeta.night = el.dataset.n === '1'; state.planGo?.(); }
+  } else if (a === 'ride-demo') { openRideDemo();
   } else if (a === 'open') openTrip(el.dataset.id);
   else if (a === 'delete') {
     const t = state.trips.find((x) => x.id === el.dataset.id);
@@ -1847,6 +1858,24 @@ app.addEventListener('click', async (e) => {
   }
 });
 
+// ride share buttons (trip cards, after saving, flight screen)
+app.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ride="open"]'); if (!b) return;
+  const t = b.dataset.id === 'demo' ? state.trip : state.trips.find((x) => x.id === b.dataset.id);
+  if (t) openRide(t);
+});
+initRides({
+  onChange: () => { if (document.querySelector('.home-screen') && !document.querySelector('#ride.show')) renderHome(); },
+  tripById: (id) => state.trips.find((x) => x.id === id),
+  sampleTrip: () => {
+    const from = airportByCode('DEL'), to = airportByCode('BLR');
+    return from && to ? { id: 'demo', from, to, carrier: '6E', flight: '2134', seat: '14A', date: new Date() } : null;
+  },
+});
+window.addEventListener('online', () => checkRideNudges());
+setInterval(() => { if (document.visibilityState === 'visible') checkRideNudges(); }, 90000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkRideNudges(); });
+
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); state.installEvt = e; if (!state.route && !state.ticket) renderHome(); });
 window.addEventListener('online', () => { if (!state.route && !state.ticket) renderHome(); });
 window.addEventListener('offline', () => { if (!state.route && !state.ticket) renderHome(); });
@@ -1868,7 +1897,10 @@ window.addEventListener('offline', () => { if (!state.route && !state.ticket) re
       view: ['map', '3d', 'window'].includes(v) ? v : '3d',
     });
   } else if (qs.has('demo')) await startDemo(qs);
-  else { loadPlaces().catch(() => {}); renderHome(); resumePending(); }
+  else {
+    loadPlaces().catch(() => {}); renderHome(); resumePending(); checkRideNudges();
+    if (qs.get('rides') === 'demo') openRideDemo();
+  }
 })();
 window.addEventListener('online', () => resumePending());
 

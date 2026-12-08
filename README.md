@@ -15,6 +15,8 @@ Save your flight before you board (e.g. BLR → DEL). The app downloads the map 
 - Downloads keep going if you leave the app (Background Fetch on Android) and resume where they stopped otherwise
 - Smooth 60 fps camera that glides between GPS fixes; real-time simulator (1×, 10×, 60×); tap the screen to hide all controls
 
+- **Share a cab after landing**: tell the app where you're headed (an area, never an address) and it finds people from your flight, or flights landing within 40 minutes, whose route really fits yours. Names stay hidden until both say yes; then there's a meeting point, drop order, chat, a fair fare split and a "Pay with UPI" button. Women-only matching, groups of up to three, rides *to* the airport too, and everything is deleted 24 hours after landing. Without a server it runs as a demo with simulated co-passengers (`?rides=demo`)
+
 ## How it works
 
 - **Installable PWA** (Vite + MapLibre GL) with a Workbox service worker for the app shell
@@ -24,6 +26,13 @@ Save your flight before you board (e.g. BLR → DEL). The app downloads the map 
 - **Simulate** mode to try a flight on the ground
 - Boarding passes decoded with **zxing-wasm** (QR, Aztec, PDF417) and **pdf.js**; nothing leaves the device
 - 3D: **Sentinel-2 cloudless** imagery (EOX), **AWS Terrain Tiles** (Terrarium) and **NASA Black Marble** night lights
+
+## Ride share
+
+- Matching rules live in `src/rides/match.js` (same direction from the airport, at most ~18 extra minutes for anyone, timing that respects checked bags, seat rows and how long each person will wait) and are mirrored in Postgres in `supabase/migrations/`.
+- No accounts: each phone has a random secret token and the server stores only its SHA-256. Tables are closed to the public API key; the app can only call the `ride_*` functions, which return names and areas only after both people accept. PNRs never leave the phone (a salted hash stops one boarding pass being used twice).
+- To switch it on: create a Supabase project, run the files in `supabase/migrations/` in order, then set `VITE_RIDE_API_URL` and `VITE_RIDE_API_KEY` (the publishable key) in Vercel, or in `src/rides/config.js`.
+- Tests: `npm test` (matching rules). `tests/rides_db.py` runs the database functions against a local Postgres.
 
 ## Run locally
 
