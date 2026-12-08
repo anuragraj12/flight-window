@@ -739,3 +739,8 @@ h2.sec { margin: 8px 0 0; font-family: Inter, sans-serif; font-size: 12px; font-
 .ride-promo b { display: block; font-size: 15px; }
 .ride-promo small { color: var(--muted); font-size: 13px; line-height: 1.4; }
 .cta .ride-promo { margin-top: 10px; }
+.rd-warnmsg { margin-top: 8px; padding: 12px; border-radius: 14px; background: #2A1C1C; border: 1px solid rgba(242, 163, 163, 0.35); font-size: 13.5px; }
+.rd-warnmsg b { display: flex; gap: 6px; align-items: center; color: #F2C1C1; }
+.rd-warnmsg p { margin: 6px 0; color: var(--muted); }
+.rd-warnmsg q { display: block; padding: 8px 10px; border-radius: 10px; background: #1F2840; color: var(--text); quotes: none; }
+.rd-seg[data-field=age_band] button { font-size: 12px; padding: 9px 2px; }

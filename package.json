@@ -3,17 +3,21 @@
   "version": "1.0.0",
   "scripts": {
     "dev": "vite",
+    "predev": "node scripts/copy-ocr.mjs",
+    "prebuild": "node scripts/copy-ocr.mjs",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/rides.test.mjs"
+    "test": "node tests/rides.test.mjs && node tests/ticket.test.mjs && node tests/moderation.test.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",
     "@fontsource/space-grotesk": "^5.3.0",
     "@mapbox/vector-tile": "^3.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
     "maplibre-gl": "^6.19.0",
     "pbf": "^5.2.0",
     "pdfjs-dist": "^6.5.438",
+    "tesseract.js": "^5.1.1",
     "zxing-wasm": "^3.1.7"
   },
   "devDependencies": {

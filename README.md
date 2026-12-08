@@ -27,12 +27,18 @@ Save your flight before you board (e.g. BLR → DEL). The app downloads the map 
 - Boarding passes decoded with **zxing-wasm** (QR, Aztec, PDF417) and **pdf.js**; nothing leaves the device
 - 3D: **Sentinel-2 cloudless** imagery (EOX), **AWS Terrain Tiles** (Terrarium) and **NASA Black Marble** night lights
 
+## Reading tickets
+
+- Boarding-pass barcode first (airline, flight, route, date, seat, PNR, name), then the printed text for departure/arrival times: the text layer of PDFs, or text read from photos and screenshots on the phone (Tesseract, served from `/ocr`, copied there by `scripts/copy-ocr.mjs` on build). With no barcode, everything comes from the text (`src/ticketText.js`). A missing landing time is estimated from departure time + distance. Connecting tickets let you pick the flight.
+
 ## Ride share
 
 - Matching rules live in `src/rides/match.js` (same direction from the airport, at most ~18 extra minutes for anyone, timing that respects checked bags, seat rows and how long each person will wait) and are mirrored in Postgres in `supabase/migrations/`.
 - No accounts: each phone has a random secret token and the server stores only its SHA-256. Tables are closed to the public API key; the app can only call the `ride_*` functions, which return names and areas only after both people accept. PNRs never leave the phone (a salted hash stops one boarding pass being used twice).
 - Server: Supabase project `flight-companion` (Mumbai), set in `src/rides/config.js`. For a new server, run the files in `supabase/migrations/` in order and change the URL and publishable key there (or set `VITE_RIDE_API_URL` / `VITE_RIDE_API_KEY`).
-- Tests: `npm test` (matching rules). `tests/rides_db.py` runs the database functions against a local Postgres.
+- Chat filter: words in `src/rides/moderation.js` (abuse incl. Hindi/Hinglish, sexual, flirty, heavily emotional) are hidden as ** before messages are stored; the sender is warned first, and after 5 filtered messages they can't send more in that cab. After editing the list, run `node supabase/seed_words.mjs > supabase/migrations/20261208000500_ride_words.sql` and apply it.
+- Age ranges: 18+ only, shown as a range; optional "near my age" matching (same or next range).
+- Tests: `npm test` (matching rules, ticket text, chat filter). `tests/rides_db.py` runs the database functions against a local Postgres.
 
 ## Run locally
 

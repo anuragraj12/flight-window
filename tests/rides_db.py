@@ -9,14 +9,14 @@ at=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=3)).is
 A={'Whitefield':[77.75,12.97],'Kadugodi':[77.761,12.997],'Kengeri':[77.485,12.908],'Hoodi':[77.715,12.992]}
 def create(tok, area, **o):
     p=dict(direction='from',airport='BLR',terminal='T1',flight_key='6E2134-20261208-DEL-BLR',flight_label='6E 2134',at=at,seat='14A',
-           checked_bag=False,wait_min=20,area=area,lon=A[area][0],lat=A[area][1],people=1,big_bags=1,women_only=False,gender='m',first_name=tok[:5].title())
+           checked_bag=False,wait_min=20,area=area,lon=A[area][0],lat=A[area][1],people=1,big_bags=1,women_only=False,gender='m',first_name=tok[:5].title(),age_band='25-34')
     p.update(o)
     return j(f"select ride_create('{T[tok]}', '{json.dumps(p)}'::jsonb)")
 a=create('alice','Whitefield',gender='f',pnr_hash='a'*64,verified=True)['id']
 b=create('bobby','Kadugodi')['id']
 c=create('carol','Kengeri')['id']
 dup=create('danny','Hoodi',pnr_hash='a'*64) if False else None
-r=sql(f"select ride_create('{T['danny']}', '{json.dumps(dict(direction='from',airport='BLR',flight_key='6E2134-20261208-DEL-BLR',at=at,area='Hoodi',lon=77.715,lat=12.992,first_name='D',pnr_hash='a'*64))}'::jsonb)",ok=False)
+r=sql(f"select ride_create('{T['danny']}', '{json.dumps(dict(direction='from',airport='BLR',flight_key='6E2134-20261208-DEL-BLR',at=at,area='Hoodi',lon=77.715,lat=12.992,first_name='D',pnr_hash='a'*64,age_band='25-34'))}'::jsonb)",ok=False)
 assert 'already being used' in r, r; print('ok: one boarding pass per flight')
 cand=j(f"select ride_candidates('{T['alice']}','{a}')")
 assert [x['req'] for x in cand]==[b], cand; print('ok: candidates', cand[0]['heading'], cand[0]['my_share'], cand[0]['my_solo'], cand[0]['direction_word'])
@@ -55,4 +55,22 @@ assert sql("select count(*) from ride_requests where first_name='Alice'",role='p
 sql("update ride_requests set expires_at=now()-interval '1 minute'",role='postgres'); sql("select ride_cleanup()",role='postgres')
 assert sql("select count(*) from ride_requests",role='postgres')=='0'; print('ok: expiry deletes')
 # rate limit on asks
+# age range is required, names are checked, chat is filtered and stops after 5 warnings
+r=sql(f"select ride_create('{T['carol']}', '{json.dumps(dict(direction='from',airport='BLR',flight_key='X1',at=at,area='Hoodi',lon=77.715,lat=12.992,first_name='Carol'))}'::jsonb)",ok=False)
+assert 'age range' in r, r
+r=sql(f"select ride_create('{T['carol']}', '{json.dumps(dict(direction='from',airport='BLR',flight_key='X1',at=at,area='Hoodi',lon=77.715,lat=12.992,first_name='Cutie',age_band='25-34'))}'::jsonb)",ok=False)
+assert 'real first name' in r, r
+x=create('alice','Whitefield',age_band='18-24',age_near=True)['id']
+y=create('bobby','Kadugodi',age_band='45-59')['id']
+assert j(f"select ride_candidates('{T['alice']}','{x}')")==[]; print('ok: near-my-age hides 45-59 from 18-24')
+y=create('bobby','Kadugodi',age_band='25-34')['id']
+cx=j(f"select ride_candidates('{T['alice']}','{x}')"); assert cx[0]['age_band']=='25-34'; print('ok: adjacent age band matches, band shown')
+j(f"select ride_ask('{T['alice']}','{x}','{y}')"); inb=j(f"select ride_inbox('{T['bobby']}','{y}')")
+j(f"select ride_respond('{T['bobby']}','{inb['incoming'][0]['interest']}',true)")
+sql(f"select ride_send('{T['alice']}','{x}','hey baby you are cute 😘')")
+msg=j(f"select ride_inbox('{T['bobby']}','{y}',0)")['messages'][-1]['body']; assert msg=='** you are ** **', msg; print('ok: chat filtered ->', msg)
+for k in range(4): sql(f"select ride_send('{T['alice']}','{x}','wtf {k}')")
+r=sql(f"select ride_send('{T['alice']}','{x}','normal message')",ok=False); assert 'stopped' in r, r; print('ok: messages stop after 5 warnings')
+sql(f"select ride_send('{T['bobby']}','{y}','Thanks, see you at the exit')")
+assert j(f"select ride_inbox('{T['alice']}','{x}',0)")['messages'][-1]['body']=='Thanks, see you at the exit'
 print('ALL DB TESTS PASSED')

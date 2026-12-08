@@ -1,7 +1,10 @@
 // Boarding pass / e-ticket reader. Everything runs on the phone: nothing is uploaded.
 // 1. Find the boarding-pass barcode (QR, Aztec, PDF417, Data Matrix) in a photo, screenshot or PDF.
 // 2. Parse it as an IATA BCBP string (airline, flight, from/to, date, seat).
-// 3. If there is no barcode (e.g. an e-ticket PDF), read the PDF text instead.
+// 3. Read the printed text too (PDF text, or text read from the photo on the phone) for times, name,
+//    and everything when there is no barcode.
+
+import { parseTicketText } from './ticketText.js';
 
 let zxing;
 async function reader() {
@@ -59,7 +62,7 @@ async function readPdf(file) {
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
   const codes = [];
-  let text = '';
+  let text = '', firstCanvas = null;
   for (let i = 1; i <= Math.min(doc.numPages, 3); i++) {
     const page = await doc.getPage(i);
     const tc = await page.getTextContent();
@@ -69,10 +72,11 @@ async function readPdf(file) {
     canvas.width = viewport.width; canvas.height = viewport.height;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     await page.render({ canvasContext: ctx, canvas, viewport }).promise;
+    firstCanvas ??= canvas;
     codes.push(...(await decodeImageData(ctx.getImageData(0, 0, canvas.width, canvas.height))));
     if (codes.length) break;
   }
-  return { codes, text };
+  return { codes, text, canvas: firstCanvas };
 }
 
 // ---- IATA BCBP (Resolution 792) ----
@@ -136,51 +140,58 @@ export function seatInfo(seat, wide) {
   return { row: +m[1], letter: L, side, kind, wide: isWide };
 }
 
-// ---- e-ticket text fallback ----
-function fromText(text, airports, airlines) {
-  const T = text.replace(/\s+/g, ' ');
-  const out = {};
-  const fl = [...T.matchAll(/\b([A-Z0-9]{2})\s?-?\s?(\d{2,4})\b/g)].find((m) => /[A-Z]/.test(m[1]) && airlines[m[1]]);
-  if (fl) { out.carrier = fl[1]; out.flight = fl[2].replace(/^0+/, ''); }
-  const codes = [];
-  for (const m of T.matchAll(/\b([A-Z]{3})\b/g)) {
-    if (airports.has(m[1]) && !codes.includes(m[1])) codes.push(m[1]);
-    if (codes.length === 2) break;
-  }
-  if (codes.length === 2) [out.from, out.to] = codes;
-  const seat = T.match(/\bSeat(?:\s*(?:No\.?|Number|#))?\s*[:\-]?\s*(\d{1,2}\s?[A-K])\b/i);
-  if (seat) out.seat = normSeat(seat[1]);
-  const pnr = T.match(/\b(?:PNR|Booking (?:Ref(?:erence)?|code)|Confirmation)\s*[:#\-]?\s*([A-Z0-9]{6})\b/i);
-  if (pnr) out.pnr = pnr[1];
-  return out.from && out.to ? out : null;
+// ---- reading ----
+// Barcode first (exact), then the printed text (e-ticket PDF text, or text read from the photo on the phone)
+// for what barcodes never hold: departure/arrival times, and anything the barcode lacks.
+const firstNameFromBCBP = (name) => {
+  const m = String(name || '').match(/^[A-Z' -]+\/([A-Z' -]+?)(?:\s?(?:MR|MRS|MS|MISS|MSTR|DR))?$/i);
+  const first = m ? m[1].trim().split(/\s+/)[0] : '';
+  return first ? first.charAt(0).toUpperCase() + first.slice(1).toLowerCase() : null;
+};
+
+function mergeText(t, txt) {
+  if (!txt) return t;
+  const out = { ...t };
+  for (const k of ['dep', 'arr', 'firstName', 'date', 'seat', 'pnr']) if (!out[k] && txt[k]) out[k] = txt[k];
+  return out;
 }
 
-// Main entry: returns { carrier, airline, flight, from, to, date, seat, pnr, source } or throws.
-export async function readTicket(file, airportsList, airlines) {
-  const airports = new Set(airportsList.map((a) => a[0]));
+// Returns { ticket, enrich } — enrich is a promise of extra fields read from the photo's text (or null).
+// ticket: { carrier, airline, flight, from, to, date, seat, pnr, firstName, dep, arr, legs, source }
+export async function readTicket(file, airportsList, airlines, onStage = () => {}) {
   const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-  let codes = [], text = '';
-  if (isPdf) ({ codes, text } = await readPdf(file));
+  let codes = [], text = '', canvas = null;
+  if (isPdf) ({ codes, text, canvas } = await readPdf(file));
   else codes = await barcodesFromImage(file);
+  const textOf = (raw) => {
+    try { if (localStorage.getItem('fw-debug-ticket')) console.log('[ticket text]', raw); } catch { /* private mode */ }
+    return raw ? parseTicketText(raw, airportsList, airlines) : null;
+  };
 
   for (const c of codes) {
     const b = parseBCBP(c);
-    if (b) {
-      const leg = b.legs[0];
-      return {
-        carrier: leg.carrier, airline: airlines[leg.carrier] || leg.carrier,
-        flight: leg.flight, from: leg.from, to: leg.to,
-        date: julianToDate(leg.julian), seat: leg.seat, pnr: leg.pnr,
-        legs: b.legs.length, source: 'barcode',
-      };
-    }
+    if (!b) continue;
+    const legs = b.legs.map((l) => ({ carrier: l.carrier, flight: l.flight, from: l.from, to: l.to, date: julianToDate(l.julian), seat: l.seat, pnr: l.pnr }));
+    const leg = legs[0];
+    let ticket = { ...leg, airline: airlines[leg.carrier] || leg.carrier, firstName: firstNameFromBCBP(b.name), legs: legs.length > 1 ? legs : null, source: 'barcode' };
+    if (isPdf) return { ticket: mergeText(ticket, textOf(text)), enrich: null };
+    // the photo's printed text has the times; read it in the background so the pass shows at once
+    const enrich = import('./ocr.js').then(({ readText }) => readText(file)).then(textOf).catch((e) => { console.warn('ocr', e); return null; });
+    return { ticket, enrich };
   }
-  if (text) {
-    const t = fromText(text, airports, airlines);
-    if (t) return { ...t, airline: airlines[t.carrier] || t.carrier || '', source: 'text' };
+
+  let parsed = textOf(text);
+  if (!(parsed?.from && parsed?.to)) {
+    onStage('Reading the text on your ticket…');
+    const { readText } = await import('./ocr.js');
+    const raw = await readText(isPdf ? canvas : file, (p) => onStage('Reading the text on your ticket…', p));
+    parsed = textOf(raw);
   }
-  if (codes.length) throw new Error('Found a barcode, but it is not a boarding pass barcode.');
+  if (parsed?.from && parsed?.to) {
+    return { ticket: { ...parsed, airline: airlines[parsed.carrier] || parsed.carrier || '', legs: parsed.legs || null, source: 'text' }, enrich: null };
+  }
+  if (codes.length) throw new Error('Found a barcode, but it is not a boarding pass barcode, and the printed text had no route.');
   throw new Error(isPdf
     ? 'Could not find flight details in this PDF.'
-    : 'No boarding pass barcode found. Try a sharper photo or a screenshot of the boarding pass from the airline app.');
+    : 'Could not find a boarding pass barcode or a route in the text. Try a sharper photo, or a screenshot from the airline app.');
 }

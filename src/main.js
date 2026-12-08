@@ -19,6 +19,7 @@ import '@fontsource/space-grotesk/latin-600.css';
 import { icon, EV_ICON } from './icons.js';
 import { ecoAt, routeLandscapes, biomeInfo } from './landscapes.js';
 import { initRides, openRide, openRideDemo, rideChipHtml, rideOptions, checkRideNudges, rideTourNudge, pnrHash } from './rides/ui.js';
+import { estimateMinutes, addMinutes, minutesBetween } from './ticketText.js';
 import { routePlaces, pickFeatured, sideHighlights, imageUrls, attachPlaces, spotTip, CAT } from './places.js';
 
 maplibregl.setWorkerUrl(workerUrl);
@@ -735,14 +736,32 @@ function renderHome() {
 
 async function importTicket(file) {
   app.innerHTML = `<button class="back glass" data-action="home" aria-label="Back">‹</button>
-    <div class="sheet glass"><h2>Reading your boarding pass…</h2><div class="bar"><div class="indet"></div></div><div class="note">Looking for the barcode. This happens on your phone.</div></div>`;
+    <div class="sheet glass"><h2>Reading your boarding pass…</h2><div class="bar"><div class="indet" id="read-bar"></div></div><div class="note" id="read-note">Looking for the barcode. This happens on your phone.</div></div>`;
   try {
     const [airports, airlines] = await Promise.all([loadAirports(), loadAirlines()]);
-    const t = await readTicket(file, airports, airlines);
+    const { ticket: t, enrich } = await readTicket(file, airports, airlines, (msg, p) => {
+      const n = $('#read-note'); if (n) n.textContent = p == null ? `${msg} The first time takes a little longer.` : `${msg} ${Math.round(p * 100)}%`;
+    });
     const from = airportByCode(t.from), to = airportByCode(t.to);
     if (!from || !to) throw new Error(`Found ${t.from} → ${t.to}, but one of those airports isn't in the app's list.`);
-    state.ticket = { ...t, from, to };
+    state.ticket = fixTimes({ ...t, from, to, legIndex: 0 });
     renderTicket();
+    if (enrich) {
+      state.ticket.reading = true; renderTicket();
+      const extra = await enrich;
+      if (state.ticket?.reading) {
+        const cur = state.ticket;
+        for (const k of ['dep', 'arr', 'firstName', 'date', 'seat', 'pnr']) if (!cur[k] && extra?.[k] && (cur.legIndex === 0 || !['dep', 'arr'].includes(k))) cur[k] = extra[k];
+        cur.reading = false;
+        state.ticket = fixTimes(cur);
+        if ($('.sheet.ticket')) renderTicket();
+      } else if (extra && state.planMeta && state.planMeta.source === t.source && state.planMeta.from?.code === t.from) {
+        // already moved on to the plan screen: still keep the times for the saved flight
+        const m = state.planMeta;
+        for (const k of ['dep', 'arr', 'firstName']) if (!m[k] && extra[k]) m[k] = extra[k];
+        Object.assign(m, fixTimes({ from: m.from, to: m.to, dep: m.dep, arr: m.arr }));
+      }
+    }
   } catch (e) {
     console.error(e);
     app.innerHTML = `<button class="back glass" data-action="home" aria-label="Back">‹</button>
@@ -758,6 +777,33 @@ function seatHtml(seat) {
   if (!si) return '';
   if (si.side === 'C') return `<span class="seat-pill">Seat ${esc(seat)} · centre section</span>`;
   return `<span class="seat-pill ${si.side}">Seat ${esc(seat)} · ${sideWord(si.side)} ${si.kind === 'window' ? 'window' : si.kind}</span>`;
+}
+
+// Departure/arrival sanity: drop an arrival that doesn't fit the flight length, and estimate a missing
+// one from the departure time + typical flight time for the distance.
+function fixTimes(t) {
+  t.arrEstimated = false;
+  if (!t.from || !t.to) return t;
+  const est = estimateMinutes(haversineKm([t.from.lon, t.from.lat], [t.to.lon, t.to.lat]));
+  if (t.dep && t.arr && Math.abs(minutesBetween(t.dep, t.arr) - est) > 150) t.arr = null;
+  if (t.dep && !t.arr) { t.arr = addMinutes(t.dep, est); t.arrEstimated = true; }
+  return t;
+}
+function haversineKm([lo1, la1], [lo2, la2]) {
+  const r = (d) => (d * Math.PI) / 180;
+  const a = Math.sin(r(la2 - la1) / 2) ** 2 + Math.cos(r(la1)) * Math.cos(r(la2)) * Math.sin(r(lo2 - lo1) / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(a));
+}
+function pickLeg(i) {
+  const t = state.ticket, l = t.legs?.[i];
+  if (!l) return;
+  const from = airportByCode(l.from), to = airportByCode(l.to);
+  if (!from || !to) return;
+  Object.assign(t, { carrier: l.carrier || t.carrier, flight: l.flight || t.flight, from, to, seat: l.seat || (i === 0 ? t.seat : ''),
+    date: l.date || t.date, legIndex: i, side: '', airline: state.airlines?.[l.carrier] || t.airline });
+  if (i !== 0) { t.dep = null; t.arr = null; }
+  fixTimes(t);
+  renderTicket();
 }
 
 function ticketSide() {
@@ -783,14 +829,22 @@ function renderTicket() {
           <div><span>Seat</span><b>${esc(t.seat || '—')}</b></div>
           <div><span>PNR</span><b>${esc(t.pnr || '—')}</b></div>
         </div>
+        <div class="pass-meta">
+          <div><span>Departs</span><b>${esc(t.dep || (t.reading ? '…' : '—'))}</b></div>
+          <div><span>Lands${t.arrEstimated ? ' (est.)' : ''}</span><b>${esc(t.arr || (t.reading ? '…' : '—'))}</b></div>
+          <div><span>Passenger</span><b>${esc(t.firstName || (t.reading ? '…' : '—'))}</b></div>
+        </div>
       </div>
+      ${t.reading ? `<div class="note tiny">${icon('search', 13)} Reading the times printed on your pass…</div>` : ''}
+      ${t.legs?.length > 1 ? `<div class="side-pick"><span>This ticket has ${t.legs.length} flights. Which one is this?</span>
+        <div class="seg small leg-pick">${t.legs.map((l, i) => `<button data-action="ticket-leg" data-i="${i}" class="${i === t.legIndex ? 'on' : ''}">${esc(l.from)} → ${esc(l.to)}${l.flight ? ` · ${esc(l.carrier || '')}${esc(l.flight)}` : ''}</button>`).join('')}</div></div>` : ''}
       ${t.seat ? `<div class="center">${seatHtml(t.seat)}</div>` : '<div class="note">No seat on this pass yet.</div>'}
       <div class="side-pick"><span>Your window is on the</span>
         <div class="seg small" id="ticket-side">
           <button data-action="ticket-side" data-s="L" class="${ticketSide() === 'L' ? 'on' : ''}">Left</button>
           <button data-action="ticket-side" data-s="R" class="${ticketSide() === 'R' ? 'on' : ''}">Right</button>
         </div></div>
-      <div class="note tiny">Read from the ${t.source === 'barcode' ? 'boarding pass barcode' : 'ticket text'}${t.legs > 1 ? ` (showing leg 1 of ${t.legs})` : ''}.</div>
+      <div class="note tiny">Read from the ${t.source === 'barcode' ? 'boarding pass barcode' : 'printed ticket text'}${t.arrEstimated ? '. Landing time is estimated from the departure time and distance' : ''}.</div>
       <button class="primary wide" data-action="ticket-ok">Looks right, continue</button>
       <button class="wide ghost" data-action="new">Edit manually</button>
     </div>`;
@@ -929,6 +983,7 @@ async function saveTrip(route, meta, withEarth) {
       sights: featuredFor(route, side, meta.night ?? state.night).length,
       files: lists.ess.length, done: 0, sharpFiles: sharp.length, sharpDone: 0, bytes: 0, failed: 0,
       pending: true, sharpPending: sharp.length > 0, earth: !!earthStyle, hi: true, createdAt: Date.now(),
+      dep: meta.dep || null, arr: meta.arr || null, arrEstimated: !!meta.arrEstimated, firstName: meta.firstName || null,
     };
     // ride share: keep only a salted hash of the PNR, used to stop one boarding pass being used twice
     if (meta.pnr) { try { trip.pnrHash = await pnrHash(meta.pnr, trip); trip.verified = meta.source === 'barcode'; } catch { /* no crypto */ } }
@@ -1783,10 +1838,10 @@ app.addEventListener('click', async (e) => {
   }
   else if (a === 'new') {
     const t = state.ticket; state.ticket = null;
-    renderPlan(t ? { from: t.from, to: t.to, seat: t.seat, side: ticketSide(), carrier: t.carrier, flight: t.flight, airline: t.airline, date: t.date, pnr: t.pnr, source: t.source } : {});
+    renderPlan(t ? { from: t.from, to: t.to, seat: t.seat, side: ticketSide(), carrier: t.carrier, flight: t.flight, airline: t.airline, date: t.date, pnr: t.pnr, source: t.source, dep: t.dep, arr: t.arr, arrEstimated: t.arrEstimated, firstName: t.firstName } : {});
   } else if (a === 'ticket-ok') {
     const t = state.ticket;
-    renderPlan({ from: t.from, to: t.to, seat: t.seat, side: ticketSide(), carrier: t.carrier, flight: t.flight, airline: t.airline, date: t.date, pnr: t.pnr, source: t.source });
+    renderPlan({ from: t.from, to: t.to, seat: t.seat, side: ticketSide(), carrier: t.carrier, flight: t.flight, airline: t.airline, date: t.date, pnr: t.pnr, source: t.source, dep: t.dep, arr: t.arr, arrEstimated: t.arrEstimated, firstName: t.firstName });
   } else if (a === 'ticket-side') {
     state.ticket.side = el.dataset.s;
     document.querySelectorAll('[data-action="ticket-side"]').forEach((b) => b.classList.toggle('on', b === el));
@@ -1815,6 +1870,7 @@ app.addEventListener('click', async (e) => {
   } else if (a === 'tour-play') { setTourPlaying(!state.simRunning);
   } else if (a === 'plan-time') {
     if (state.planMeta) { state.planMeta.night = el.dataset.n === '1'; state.planGo?.(); }
+  } else if (a === 'ticket-leg') { pickLeg(+el.dataset.i);
   } else if (a === 'ride-demo') { openRideDemo();
   } else if (a === 'open') openTrip(el.dataset.id);
   else if (a === 'delete') {

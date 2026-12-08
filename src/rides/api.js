@@ -3,6 +3,7 @@
 //  * demo: simulated co-passengers on this phone, using the same matching rules
 import { RIDE_API_URL, RIDE_API_KEY } from './config.js';
 import { CITIES } from './cities.js';
+import { maskText } from './moderation.js';
 import { candidates as matchCandidates, canJoin, routeFor, km, bearing, readyAt } from './match.js';
 
 export const liveAvailable = () => !!(RIDE_API_URL && RIDE_API_KEY);
@@ -61,7 +62,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function toRide(r) {   // demo request → match.js shape
   return { id: r.id, direction: r.direction, airport: r.airport, flightKey: r.flight_key, time: Date.parse(r.at), seat: r.seat,
-    checkedBag: r.checked_bag, waitMin: r.wait_min, p: [r.lon, r.lat], people: r.people, bigBags: r.big_bags, womenOnly: r.women_only, gender: r.gender };
+    checkedBag: r.checked_bag, waitMin: r.wait_min, p: [r.lon, r.lat], people: r.people, bigBags: r.big_bags, womenOnly: r.women_only, gender: r.gender,
+    ageBand: r.age_band, ageNear: r.age_near };
 }
 
 function makeFakes(me) {
@@ -76,6 +78,7 @@ function makeFakes(me) {
       at: new Date(Date.parse(me.at) + (same ? 0 : 15 * 60000)).toISOString(), seat: `${8 + (i * 7) % 24}C`,
       checked_bag: i % 2 === 0, wait_min: 20, people: 1, big_bags: 1, women_only: false, gender,
       first_name: pick(NAMES[gender], i), verified: i % 4 !== 3,
+      age_band: ['25-34', '18-24', '25-34', '35-44', '25-34'][i % 5], age_near: false,
     };
   });
   // keep the ones that really match (best first), at most 3
@@ -98,7 +101,7 @@ function summary(me, o) {
     direction_word: dirs[Math.round(bearing(c.ap, [o.lon, o.lat]) / 45) % 8],
     my_extra_min: Math.round(m.extraMin), their_extra_min: Math.round(t.extraMin), my_share: m.share, my_solo: m.soloFare,
     wait_min: Math.round(Math.abs(readyAt(toRide(me)) - readyAt(toRide(o)))), verified: o.verified, checked_bag: o.checked_bag, people: o.people, big_bags: o.big_bags,
-    women_only: me.women_only, group_size: 0,
+    women_only: me.women_only, age_band: o.age_band, group_size: 0,
   };
 }
 
@@ -121,6 +124,8 @@ export const demo = {
   demo: true,
   async create(p) {
     await wait(500);
+    if (!p.age_band) throw new Error('Pick your age range. Ride share is for adults (18+).');
+    if (maskText(p.first_name).flagged) throw new Error('Please use your real first name.');
     const me = { ...p, id: 'demo-me', lon: Math.round(p.lon * 100) / 100, lat: Math.round(p.lat * 100) / 100 };
     D = { me, people: {}, asked: new Set(), declined: new Set(), incoming: [], group: null, messages: [], fare: null, t0: Date.now() };
     makeFakes(me).forEach((f) => { D.people[f.id] = f; });
@@ -165,7 +170,7 @@ export const demo = {
         id: 'demo-group', terminal: D.me.terminal, meet: c.terminals[D.me.terminal] || Object.values(c.terminals)[0],
         members: rs.map((r) => { const m = rt.members.find((x) => x.id === r.id); return {
           req: r.id, me: r.id === D.me.id, first_name: r.first_name, area: r.area, lon: r.lon, lat: r.lat, verified: r.verified,
-          people: r.people, big_bags: r.big_bags, checked_bag: r.checked_bag, seat_row: String(parseInt(r.seat, 10) || ''),
+          people: r.people, big_bags: r.big_bags, checked_bag: r.checked_bag, age_band: r.age_band, seat_row: String(parseInt(r.seat, 10) || ''),
           same_flight: r.flight_key === D.me.flight_key, flight_label: r.flight_label, solo_fare: m.soloFare, extra_min: Math.round(m.extraMin),
           share: D.fare ? Math.round((D.fare.total * m.soloFare) / sum) : m.share }; }),
         order: rt.order, shared_fare: rt.sharedFare, total_km: Math.round(rt.totalKm * 10) / 10,
@@ -174,12 +179,16 @@ export const demo = {
       };
     }
     return {
-      request: { id: D.me.id, status: group ? 'grouped' : 'open', area: D.me.area, airport: D.me.airport },
+      request: { id: D.me.id, status: group ? 'grouped' : 'open', area: D.me.area, airport: D.me.airport, flagged: D.flagged || 0 },
       incoming, outgoing: [...D.asked].map((id) => ({ req: id, status: D.group?.includes(id) ? 'accepted' : 'pending' })),
       group, messages: group ? D.messages.filter((m) => m.id > after) : [],
     };
   },
   async send(_req, body) {
+    if ((D.flagged || 0) >= 5) throw new Error('Your messages in this cab are stopped because of repeated language warnings.');
+    const m = maskText(body);
+    if (m.flagged) D.flagged = (D.flagged || 0) + 1;
+    body = m.text;
     demoMsg(D.me.id, body);
     const others = (D.group || []).filter((id) => id !== D.me.id);
     if (others.length) setTimeout(() => D && demoMsg(others[D.messages.length % others.length], pick(LINES.reply, D.messages.length)), 2200);

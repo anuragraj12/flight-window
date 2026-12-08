@@ -2,7 +2,8 @@
 // (meeting point, drop order, fare split, chat, UPI, safety). Works live (Supabase) or as a demo.
 import { CITIES, searchAreas, searchOSM, coarse } from './cities.js';
 import { live, demo, liveAvailable, sha256hex } from './api.js';
-import { upiLink, validVPA, RULES } from './match.js';
+import { upiLink, validVPA, RULES, AGE_BANDS } from './match.js';
+import { maskText } from './moderation.js';
 import { icon } from '../icons.js';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -107,14 +108,20 @@ function setup(dir, { quick } = {}) {
   const c = CITIES[o.code], P = prefs();
   const when = t.date ? new Date(t.date) : new Date();
   const soon = new Date(Date.now() + 2 * 3600e3);
+  // times read from the ticket: landing time for rides from the airport, departure for rides to it
+  const tTime = o.dir === 'from' ? t.arr : t.dep;
+  const tEst = o.dir === 'from' && t.arrEstimated;
+  const landDay = new Date(when); if (o.dir === 'from' && t.dep && t.arr && t.arr < t.dep) landDay.setDate(landDay.getDate() + 1);
   const f = {
     direction: o.dir, airport: o.code,
     area: d0.area || (o.dir === 'from' ? P.areas?.[o.code] : null) || (quick ? Object.keys(c.areas)[0] : ''),
     terminal: d0.terminal || Object.keys(c.terminals)[0],
-    date: d0.date || ymd(t.date ? when : soon), time: d0.time || (quick ? hm(soon) : ''),
+    date: d0.date || ymd(t.date ? landDay : soon), time: d0.time || tTime || (quick ? hm(soon) : ''),
     checked_bag: d0.checked_bag ?? false, wait_min: d0.wait_min ?? 20, people: d0.people ?? 1, big_bags: d0.big_bags ?? 1,
-    first_name: d0.first_name || P.first_name || (quick ? 'Anurag' : ''), gender: d0.gender ?? P.gender ?? '', women_only: d0.women_only ?? false,
+    first_name: d0.first_name || t.firstName || P.first_name || (quick ? 'Anurag' : ''), gender: d0.gender ?? P.gender ?? '', women_only: d0.women_only ?? false,
+    age_band: d0.age_band || P.age_band || (quick ? '25-34' : ''), age_near: d0.age_near ?? false,
   };
+  const timeHint = d0.time ? '' : tTime ? (tEst ? 'Estimated from your departure time and flight length. Please check.' : 'From your ticket.') : '';
   if (f.area && !c.areas[f.area] && !d0.p) f.area = '';
   R.form = f; R.place = d0.p || (f.area ? c.areas[f.area] : null);
   const seg = (name, vals) => `<div class="seg small rd-seg" data-field="${name}">${vals.map(([v, l]) => `<button type="button" data-v="${v}" class="${String(f[name]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
@@ -134,6 +141,7 @@ function setup(dir, { quick } = {}) {
         <div><label class="rd-l" for="rd-date">${o.dir === 'from' ? 'Landing date' : 'Flight date'}</label><input type="date" id="rd-date" value="${esc(f.date)}"></div>
         <div><label class="rd-l" for="rd-time">${o.dir === 'from' ? 'Lands at' : 'Departs at'}</label><input type="time" id="rd-time" value="${esc(f.time)}" required></div>
       </div>
+      ${timeHint ? `<div class="rd-hint">${icon(tEst ? 'clock' : 'check', 13)} ${esc(timeHint)}</div>` : ''}
       ${Object.keys(c.terminals).length > 1 ? `<label class="rd-l">Terminal</label>${seg('terminal', Object.keys(c.terminals).map((k) => [k, k]))}` : ''}
       ${o.dir === 'from' ? `<label class="rd-l">Checked bag?</label>${seg('checked_bag', [[false, 'Cabin bag only'], [true, 'Checked bag']])}
       <label class="rd-l">How long can you wait for others?</label>${seg('wait_min', [[0, 'No wait'], [10, '10 min'], [20, '20 min'], [30, '30 min']])}` : ''}
@@ -143,6 +151,9 @@ function setup(dir, { quick } = {}) {
       </div>
       <label class="rd-l" for="rd-name">Your first name</label>
       <input id="rd-name" maxlength="24" placeholder="Shown only after you both say yes" value="${esc(f.first_name)}" required>
+      <label class="rd-l">Your age</label>${seg('age_band', AGE_BANDS.map((b) => [b, b.replace('-', '–')]))}
+      <div class="rd-hint">${icon('lock', 13)} Ride share is for adults (18+). Others see your age range, never your age.</div>
+      <label class="rd-check"><input type="checkbox" id="rd-near" ${f.age_near ? 'checked' : ''}> Only match me with people near my age</label>
       <label class="rd-l">You are</label>${seg('gender', [['f', 'Woman'], ['m', 'Man'], ['x', 'Prefer not to say']])}
       <label class="rd-check ${f.gender === 'f' ? '' : 'off'}"><input type="checkbox" id="rd-wo" ${f.women_only ? 'checked' : ''} ${f.gender === 'f' ? '' : 'disabled'}> Only match me with women</label>
       <div id="rd-err"></div>
@@ -179,6 +190,17 @@ async function onSubmit(form) {
   if (form.id === 'rd-form') return submitSetup();
   if (form.id === 'rd-chat') {
     const inp = $('#rd-msg'); const body = inp.value.trim(); if (!body) return;
+    const m = maskText(body);
+    if (m.flagged && R.confirmMasked !== body) {
+      R.confirmMasked = body;
+      $('#rd-err').innerHTML = `<div class="rd-warnmsg"><b>${icon('lock', 15)} Keep it friendly</b>
+        <p>Cab chats are only for meeting up. Rude, flirty or very personal words are hidden from everyone, so this would show as:</p>
+        <q>${esc(m.text)}</q><p>Repeated warnings stop your messages in this cab.</p>
+        <div class="rd-acts"><button type="button" class="btn-secondary" data-ride="msg-edit">Edit message</button><button type="button" class="btn-secondary danger" data-ride="msg-send">Send anyway</button></div></div>`;
+      $('#rd-err .rd-warnmsg')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      return;
+    }
+    R.confirmMasked = null;
     inp.value = '';
     try { await R.api.send(R.rec.req, body); await refresh(true); } catch (e) { $('#rd-err') && ($('#rd-err').innerHTML = err(e)); }
     return;
@@ -196,14 +218,17 @@ async function submitSetup() {
   const f = R.form, t = R.trip, c = CITIES[f.airport];
   f.date = $('#rd-date').value; f.time = $('#rd-time').value; f.first_name = $('#rd-name').value.trim();
   f.women_only = !!$('#rd-wo')?.checked && f.gender === 'f';
+  f.age_near = !!$('#rd-near')?.checked;
   const box = $('#rd-err');
   if (!R.place) { box.innerHTML = err('Pick your area from the list.'); $('#rd-q').focus(); return; }
   if (!f.time || !f.date) { box.innerHTML = err(`Add your ${f.direction === 'from' ? 'landing' : 'departure'} time.`); return; }
   if (!f.first_name) { box.innerHTML = err('Add your first name.'); return; }
+  if (maskText(f.first_name).flagged) { box.innerHTML = err('Please use your real first name.'); return; }
+  if (!f.age_band) { box.innerHTML = err('Pick your age range. Ride share is for adults (18+).'); return; }
   const at = new Date(`${f.date}T${f.time}`);
   if (at < Date.now() - 6 * 3600e3) { box.innerHTML = err('That time has already passed.'); return; }
   const btn = $('.rd-go'); btn.disabled = true; btn.querySelector('span').textContent = 'Looking…';
-  savePrefs({ first_name: f.first_name, gender: f.gender, areas: { ...(prefs().areas || {}), ...(f.direction === 'from' ? { [f.airport]: f.area } : {}) } });
+  savePrefs({ first_name: f.first_name, gender: f.gender, age_band: f.age_band, areas: { ...(prefs().areas || {}), ...(f.direction === 'from' ? { [f.airport]: f.area } : {}) } });
   const [lon, lat] = coarse(R.place);
   const p = {
     direction: f.direction, airport: f.airport, terminal: f.terminal, flight_key: flightKey(t),
@@ -211,6 +236,7 @@ async function submitSetup() {
     at: at.toISOString(), seat: t.seat || '', checked_bag: f.direction === 'from' && f.checked_bag, wait_min: f.direction === 'from' ? f.wait_min : 20,
     area: f.area, lon, lat, people: f.people, big_bags: f.big_bags, women_only: f.women_only, gender: f.gender || null,
     first_name: f.first_name, pnr_hash: t.pnrHash || null, verified: !!t.verified,
+    age_band: f.age_band, age_near: f.age_near,
   };
   try {
     const res = await R.api.create(p);
@@ -266,6 +292,7 @@ function personCard(x, mode) {
   const chips = [
     x.same_flight ? `<span class="rd-chip ok">${icon('plane', 13)} Same flight</span>` : `<span class="rd-chip">${icon('plane', 13)} ${esc(x.flight_label || 'Another flight')}</span>`,
     x.verified ? `<span class="rd-chip ok">${icon('check', 13)} Verified boarding pass</span>` : '',
+    x.age_band ? `<span class="rd-chip">Age ${esc(x.age_band.replace('-', '–'))}</span>` : '',
     x.checked_bag ? '<span class="rd-chip">Checked bag</span>' : '<span class="rd-chip">Cabin bag only</span>',
     x.people > 1 ? `<span class="rd-chip">${x.people} people</span>` : '',
     x.group_size ? `<span class="rd-chip">Already ${x.group_size} in this cab</span>` : '',
@@ -355,7 +382,7 @@ function renderGroup(inbox) {
     <div class="rd-group">
       <div class="rd-people">${g.members.map((m) => `<div class="rd-person ${m.me ? 'me' : ''}">
         <span class="rd-avatar">${esc((m.first_name || '?')[0].toUpperCase())}</span>
-        <div><b>${m.me ? 'You' : esc(m.first_name)}</b><small>${esc(m.area)}${m.people > 1 ? ` · ${m.people} people` : ''}${m.seat_row ? ` · row ${esc(m.seat_row)}` : ''}${m.checked_bag ? ' · checked bag' : ''}</small>
+        <div><b>${m.me ? 'You' : esc(m.first_name)}</b><small>${esc(m.area)}${m.age_band ? ` · ${esc(m.age_band.replace('-', '–'))}` : ''}${m.people > 1 ? ` · ${m.people} people` : ''}${m.seat_row ? ` · row ${esc(m.seat_row)}` : ''}${m.checked_bag ? ' · checked bag' : ''}</small>
         <span class="rd-badges">${m.same_flight ? `<i>${icon('plane', 12)} same flight</i>` : m.flight_label ? `<i>${esc(m.flight_label)}</i>` : ''}${m.verified ? `<i class="ok">${icon('check', 12)} verified pass</i>` : ''}</span></div>
         ${m.me ? '' : `<button class="rd-flag" data-ride="report" data-r="${esc(m.req)}" data-n="${esc(m.first_name)}" aria-label="Report or block ${esc(m.first_name)}">${icon('close', 14)}</button>`}
       </div>`).join('')}</div>
@@ -365,6 +392,8 @@ function renderGroup(inbox) {
       ${g.big_bags > RULES.bigBagsSedan ? `<div class="note warn">${g.big_bags} big bags between you: book an SUV so everything fits.</div>` : ''}
       ${fare}
       <h4>Chat</h4>
+      ${(inbox.request?.flagged || 0) >= 5 ? `<div class="note warn">Your messages in this cab are stopped because of repeated language warnings.</div>`
+        : (inbox.request?.flagged || 0) >= 3 ? `<div class="note warn">${inbox.request.flagged} of your messages had words hidden. After 5, you can't send more in this cab.</div>` : ''}
       <div class="rd-chat" id="rd-chat-log">${msgs || '<div class="rd-sys">Say hi and agree where to meet.</div>'}</div>
       <form id="rd-chat" class="rd-send"><input id="rd-msg" maxlength="500" placeholder="Message" autocomplete="off"><button class="btn-primary" type="submit" aria-label="Send">${icon('right', 18)}</button></form>
       <div class="rd-quick">${(dir === 'from' ? ['At the belt, 10 min', 'Outside the exit now', 'Which pillar?', 'Booking the cab now'] : ['Leaving in 10 min', 'Ready, coming down', 'Running 5 min late']).map((q) => `<button type="button" data-ride="quick" data-q="${esc(q)}">${esc(q)}</button>`).join('')}</div>
@@ -451,6 +480,8 @@ async function onClick(e) {
     else if (a === 'book') { R.booking = true; renderGroup(R.inbox); $('#rd-total')?.focus(); }
     else if (a === 'book-cancel') { R.booking = false; renderGroup(R.inbox); }
     else if (a === 'demo-other-booked') { await demo.otherBooked(); await refresh(true); }
+    else if (a === 'msg-edit') { errBox().innerHTML = ''; R.confirmMasked = null; $('#rd-msg')?.focus(); }
+    else if (a === 'msg-send') { errBox().innerHTML = ''; onSubmit($('#rd-chat')); }
     else if (a === 'copy') { await navigator.clipboard?.writeText(b.dataset.v); b.textContent = 'Copied'; }
     else if (a === 'quick') { await R.api.send(R.rec.req, b.dataset.q); await refresh(true); }
     else if (a === 'report') { R.reporting = { req: b.dataset.r, name: b.dataset.n }; renderGroup(R.inbox); }

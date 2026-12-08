@@ -68,9 +68,17 @@ export function timingOk(a, b) {
   return Math.abs(ra - rb) <= (first.waitMin ?? 20);
 }
 
+export const AGE_BANDS = ['18-24', '25-34', '35-44', '45-59', '60+'];
+export function ageOk(a, b) {
+  if (!a.ageNear && !b.ageNear) return true;
+  const i = AGE_BANDS.indexOf(a.ageBand), j = AGE_BANDS.indexOf(b.ageBand);
+  return i >= 0 && j >= 0 && Math.abs(i - j) <= 1;
+}
+
 export function peopleOk(a, b) {
   if (a.womenOnly && b.gender !== 'f') return false;
   if (b.womenOnly && a.gender !== 'f') return false;
+  if (!ageOk(a, b)) return false;
   return (a.people || 1) + (b.people || 1) <= RULES.maxPeople;
 }
 
