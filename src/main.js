@@ -514,7 +514,10 @@ async function initMap() {
   });
   state.map.on('dragstart', () => { if (state.live && state.follow && state.view !== 'window') setFollow(false); });
   document.addEventListener('click', (e) => { if (document.body.classList.contains('ui-off') && e.target.closest('#cabin, .tap-hint')) document.body.classList.remove('ui-off'); });
-  await new Promise((r) => state.map.once('load', r));
+  state.mapLoaded = new Promise((r) => state.map.once('load', r));
+  // Never hold the app hostage to the map: if tiles are slow or a request stalls (it happens on mobile
+  // networks), show the app after a few seconds and let the map finish loading behind it.
+  await Promise.race([state.mapLoaded, new Promise((r) => setTimeout(r, 5000))]);
 }
 
 function updateCredits() {
@@ -1939,11 +1942,12 @@ window.addEventListener('offline', () => { if (!state.route && !state.ticket) re
 // ---------- boot ----------
 (async () => {
   app.innerHTML = `<div class="sheet glass"><div class="note">Loading…</div></div>`;
-  await Promise.all([initMap(), loadAirports()]);
+  try { await Promise.all([initMap(), loadAirports()]); } catch (e) { console.error('boot', e); }
   loadAirlines().catch(() => {});
   const qs = new URLSearchParams(location.search);
+  const mapOrTimeout = (ms) => Promise.race([state.mapLoaded, new Promise((r) => setTimeout(r, ms))]);
   if (qs.has('tour')) {
-    await loadPlaces();
+    await Promise.all([loadPlaces(), mapOrTimeout(15000)]);
     const [a, b] = (qs.get('tour') || 'DEL-BLR').toUpperCase().split('-');
     if (qs.has('embed')) document.body.classList.add('embed');
     const v = qs.get('view');
@@ -1952,7 +1956,7 @@ window.addEventListener('offline', () => { if (!state.route && !state.ticket) re
       side: (qs.get('side') || 'L').toUpperCase() === 'R' ? 'R' : 'L', night: qs.has('night') ? qs.get('night') !== '0' : false,
       view: ['map', '3d', 'window'].includes(v) ? v : '3d',
     });
-  } else if (qs.has('demo')) await startDemo(qs);
+  } else if (qs.has('demo')) { await mapOrTimeout(15000); await startDemo(qs); }
   else {
     loadPlaces().catch(() => {}); renderHome(); resumePending(); checkRideNudges();
     if (qs.get('rides') === 'demo') openRideDemo();
